@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.plotter"
-    android:versionCode="12" android:versionName="0.11">
+    android:versionCode="13" android:versionName="0.12">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
     <application android:label="奎享雕刻安卓版" android:icon="@mipmap/ic_launcher"

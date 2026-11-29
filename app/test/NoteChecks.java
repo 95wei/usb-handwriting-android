@@ -56,6 +56,13 @@ final class NoteChecks {
         pages = NoteLayout.arrange("写\n\n字", narrow, glyphs);
         if (pages.size() != 3 || pages.get(1) != null) throw new AssertionError("Blank page was lost");
         checkMissingGlyphs(defaults, narrow, glyphs);
+        checkFontSupplement(folder, fonts, defaults, narrow, glyphs);
+        NoteLayout.Settings larger = NoteLayout.Settings.parse(new String[]{"297", "420", "215", "10", "210",
+                "10", "22", "0", "100"});
+        WritingJob largePage = NoteLayout.arrange("写字", larger, glyphs).get(0);
+        if (largePage.width <= 200 || largePage.width > 287 || largePage.height <= 200 || largePage.height > 410)
+            throw new AssertionError("A3 paper did not render within the requested margins");
+        System.out.println("A3 paper settings and coordinates past 200 mm passed.");
 
         int legacy = -1;
         for (int i = 0; i < fonts.size(); i++) {
@@ -176,6 +183,88 @@ final class NoteChecks {
                 result.pages.get(1) != null || result.pages.get(2) != null || !"缺𠀀".equals(result.missing))
             throw new AssertionError("Pages with only missing glyphs should be preserved without machine moves");
         System.out.println("Missing glyph notice, reserved gaps, wrapping and blank-only pages passed.");
+    }
+
+    private static void checkFontSupplement(Path folder, List<String> names, NoteLayout.Settings paper,
+                                            NoteLayout.Settings narrow, Map<Integer, GFont.Glyph> main) throws IOException {
+        String symbols = "²φ₂Ⅱ→";
+        FontCoverage coverage;
+        try (InputStream index = Files.newInputStream(folder.resolve(FontCoverage.ASSET))) {
+            coverage = FontCoverage.read(index, names.size());
+        }
+        int bears = names.indexOf("熊仔字体1_xiongzai_熊仔科技");
+        int tiny = names.indexOf("奎享手写体2_kvenjoy_奎享科技");
+        int standard = names.indexOf("33_kvenjoy_66");
+        int corrected = 0;
+        for (int i = 0; i < names.size(); i++) if (coverage.metrics(i).scale != 1) corrected++;
+        if (corrected != 12 || coverage.metrics(standard).scale != 1 || coverage.metrics(standard).shiftY != 0 ||
+                Math.abs(coverage.metrics(bears).scale - 4.945) > 0.01 || coverage.metrics(tiny).scale < 100) {
+            throw new AssertionError("Unexpected size calibration for the original font pack");
+        }
+        int flower = names.indexOf("花如稻_kvenjoy_无名英雄");
+        try (InputStream input = Files.newInputStream(font(folder, flower))) {
+            Map<Integer, GFont.Glyph> cleaned = GFont.read(input, NoteLayout.characters(".安车"), coverage.metrics(flower));
+            GFont.Glyph dot = cleaned.get((int) '.');
+            if (cleaned.size() != 3 || dot.strokes.size() != 1 || dot.bottom - dot.top > 60 ||
+                    cleaned.get((int) '车').bottom - cleaned.get((int) '车').top > 650)
+                throw new AssertionError("Detached strokes remained in calibrated Flower glyphs");
+        }
+        List<FontCoverage.Match> matches = coverage.recommend(symbols + "𠀀");
+        if (matches.isEmpty() || matches.get(0).fontIndex != bears || matches.get(0).count != 5 ||
+                !matches.get(0).characters.equals(symbols) || !coverage.recommend("𠀀").isEmpty()) {
+            throw new AssertionError("Coverage failed to prioritize the font that fills every available gap");
+        }
+        Map<Integer, GFont.Glyph> supplemental;
+        try (InputStream input = Files.newInputStream(font(folder, bears))) {
+            supplemental = GFont.read(input, NoteLayout.characters("写字" + symbols), coverage.metrics(bears));
+        }
+        GFont.Glyph han = supplemental.get((int) '字'), raised = supplemental.get((int) '²');
+        GFont.Glyph lowered = supplemental.get((int) '₂');
+        if (han.bottom - han.top < 350 || raised.bottom - raised.top > (han.bottom - han.top) / 2 ||
+                raised.bottom >= lowered.top) throw new AssertionError("Calibration lost the subscript and superscript proportions");
+        for (NoteLayout.FirstLine alignment : new NoteLayout.FirstLine[]{NoteLayout.FirstLine.CENTER,
+                NoteLayout.FirstLine.RIGHT}) {
+            NoteLayout.GlyphMix mix = new NoteLayout.GlyphMix("²写φ字Ⅱ\n→𠀀Ⅱ₂\n写字");
+            mix.addFont(main, new Random(0));
+            NoteLayout.Paragraphs paragraphs = new NoteLayout.Paragraphs(false, 1, alignment);
+            NoteLayout.Result base = NoteLayout.arrange(mix, paper, paragraphs);
+            NoteLayout.Result partial = base.supplement(Collections.singletonMap((int) '²', supplemental.get((int) '²')));
+            NoteLayout.Result filled = partial.supplement(supplemental);
+            if (!"𠀀".equals(filled.missing) || !base.missing.contains("²") || partial.missing.contains("²")) {
+                throw new AssertionError("Supplementing one font must retain the original and later fill remaining gaps");
+            }
+            NoteLayout.GlyphMix expectedMix = mix.fillMissing(supplemental);
+            for (int i = 0; i < mix.content.length; i++) {
+                GFont.Glyph expected = mix.chosen[i] != null ? mix.chosen[i] : supplemental.get(mix.content[i]);
+                if (expectedMix.chosen[i] != expected) throw new AssertionError("A primary glyph changed");
+            }
+            NoteLayout.Result expected = NoteLayout.arrange(expectedMix, paper, paragraphs);
+            if (filled.pages.size() != expected.pages.size()) throw new AssertionError("Supplement did not reflow normally");
+            for (int i = 0; i < filled.pages.size(); i++) comparePaths(filled.pages.get(i), expected.pages.get(i));
+            if (filled.supplement(supplemental) != filled) throw new AssertionError("Supplement applied twice");
+        }
+
+        NoteLayout.GlyphMix mix = new NoteLayout.GlyphMix("写\nφ\n字");
+        mix.addFont(main, new Random(0));
+        NoteLayout.Result base = NoteLayout.arrange(mix, narrow, NoteFormat.DEFAULT.paragraphs);
+        NoteLayout.Result filled = base.supplement(supplemental);
+        if (base.pages.get(1) != null || filled.pages.get(1) == null || !filled.missing.isEmpty())
+            throw new AssertionError("A page of missing characters should become writable after supplementing");
+
+        GFont.Glyph wide = new GFont.Glyph();
+        wide.left = 0;
+        wide.right = 400;
+        wide.top = -200;
+        wide.bottom = 0;
+        wide.strokes.add(Arrays.asList(new PlotJob.Point(0, -200), new PlotJob.Point(400, 0)));
+        NoteLayout.Settings oneRow = new NoteLayout.Settings(9, 9, 0, 0, 0, 0, 1, 0, 100);
+        NoteLayout.GlyphMix crowded = new NoteLayout.GlyphMix("写缺字");
+        crowded.addFont(main, new Random(0));
+        base = NoteLayout.arrange(crowded, oneRow, NoteFormat.DEFAULT.paragraphs);
+        filled = base.supplement(Collections.singletonMap((int) '缺', wide));
+        if (base.pages.size() != 2 || filled.pages.size() != 3 || Math.abs(filled.pages.get(1).width - 6.857) > 0.001)
+            throw new AssertionError("A wide supplementary glyph should reflow without shrinking");
+        System.out.println("Font calibration, recommendation, missing-only selection and full-size reflow passed.");
     }
 
     private static void checkTextImport() throws IOException {

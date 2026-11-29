@@ -89,8 +89,8 @@ public final class MainActivity extends Activity {
     private UsbDevice linkedDevice;
     private volatile GrblLink link;
     private WritingJob writing;
-    private List<WritingJob> notePages = Collections.emptyList();
-    private NoteLayout.Settings noteSettings;
+    private NoteLayout.Result notePreview;
+    private FontCoverage fontCoverage;
     private NoteFormat noteFormat = NoteFormat.DEFAULT;
     private NoteEditor activeNoteEditor;
     private List<Integer> selectedFonts = Collections.emptyList();
@@ -104,7 +104,6 @@ public final class MainActivity extends Activity {
     private volatile boolean alive = true;
     private String status = "尚未连接";
     private String runStatus = "", runningLabel = "", notePreviewLabel = "";
-    private String noteMissing = "";
     private String fileLabel = "还没有导入写字文件";
     private String loadingLabel = "";
     private String controllerNotice = "";
@@ -223,9 +222,10 @@ public final class MainActivity extends Activity {
         draftNotice = label("排版已修改，点「更新预览」应用", 14, muted);
         previewColumn.addView(draftNotice, spaced(-1, -2, 4));
         missingNotice = label("", 14, error);
+        missingNotice.setMinHeight(dp(48));
+        missingNotice.setGravity(Gravity.CENTER_VERTICAL);
         missingNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        missingNotice.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("缺字清单")
-                .setMessage(noteMissing).setPositiveButton("关闭", null).show());
+        missingNotice.setOnClickListener(v -> showMissingFonts());
         previewColumn.addView(missingNotice, spaced(-1, -2, 4));
         preview = new SheetPreview(false);
         previewColumn.addView(preview, spaced(-1, ViewGroup.LayoutParams.WRAP_CONTENT, 10));
@@ -655,18 +655,16 @@ public final class MainActivity extends Activity {
             try {
                 NoteLayout.GlyphMix mix = new NoteLayout.GlyphMix(content);
                 Random random = new Random();
+                FontCoverage coverage = readFontCoverage();
                 for (int index : choices) {
-                    String fontPath = String.format(Locale.ROOT, "font-%03d.gfont", index);
-                    try (InputStream font = getAssets().open(fontPath)) {
-                        mix.addFont(GFont.read(font, mix.characters()), random);
+                    try (InputStream font = getAssets().open(FontCoverage.fontAsset(index))) {
+                        mix.addFont(GFont.read(font, mix.characters(), coverage.metrics(index)), random);
                     }
                 }
                 NoteLayout.Result result = NoteLayout.arrange(mix, page, format);
                 post(() -> {
                     importing = false;
-                    noteSettings = page;
-                    notePages = result.pages;
-                    noteMissing = result.missing;
+                    notePreview = result;
                     previewRevision = revision;
                     notePreviewLabel = previewLabel;
                     status = link == null ? "已更新笔记预览 · 尚未连接" : "已更新笔记预览 · 写字机已连接";
@@ -683,11 +681,115 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private FontCoverage readFontCoverage() throws IOException {
+        if (fontCoverage == null) {
+            try (InputStream index = getAssets().open(FontCoverage.ASSET)) {
+                fontCoverage = FontCoverage.read(index, fonts.size());
+            }
+        }
+        return fontCoverage;
+    }
+
+    private void showMissingFonts() {
+        NoteLayout.Result previewAtRequest = notePreview;
+        if (importing || !showingNote || previewAtRequest == null || previewAtRequest.missing.isEmpty()) return;
+        importing = true;
+        loadingLabel = "正在查找补字库";
+        updateUi();
+        files.execute(() -> {
+            try {
+                List<FontCoverage.Match> matches = readFontCoverage().recommend(previewAtRequest.missing);
+                post(() -> {
+                    importing = false;
+                    updateUi();
+                    if (showingNote && notePreview == previewAtRequest) showFontMatches(previewAtRequest, matches);
+                });
+            } catch (IOException e) {
+                post(() -> {
+                    importing = false;
+                    status = "查找补字库失败 · " + message(e);
+                    updateUi();
+                    showMissingCharacters(previewAtRequest.missing);
+                });
+            }
+        });
+    }
+
+    private void showFontMatches(NoteLayout.Result base, List<FontCoverage.Match> matches) {
+        int count = characterCount(base.missing);
+        if (matches.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("缺字清单")
+                    .setMessage("内置字库找不到以下字符，书写时会留空。\n\n" + base.missing)
+                    .setPositiveButton("关闭", null).show();
+            return;
+        }
+        String[] labels = new String[matches.size()];
+        for (int i = 0; i < labels.length; i++) {
+            FontCoverage.Match match = matches.get(i);
+            String summary = match.count == count ? "可补齐 " + count + " 个" : "可补 " + match.count + " / " + count;
+            labels[i] = (i == 0 ? "推荐 · " : "") + fonts.get(match.fontIndex) + "\n" + summary +
+                    " · " + abbreviated(match.characters, 16);
+        }
+        new AlertDialog.Builder(this).setTitle("补字库 · 缺 " + count + " 个字符")
+                .setItems(labels, (dialog, index) -> confirmSupplement(base, matches.get(index)))
+                .setNeutralButton("查看缺字", (dialog, which) -> showMissingCharacters(base.missing))
+                .setNegativeButton("关闭", null).show();
+    }
+
+    private void showMissingCharacters(String missing) {
+        new AlertDialog.Builder(this).setTitle("缺字清单 · " + characterCount(missing) + " 个字符")
+                .setMessage(missing).setPositiveButton("关闭", null).show();
+    }
+
+    private void confirmSupplement(NoteLayout.Result base, FontCoverage.Match match) {
+        new AlertDialog.Builder(this).setTitle(fonts.get(match.fontIndex))
+                .setMessage("为以下 " + match.count + " 个缺字补笔画，再按当前纸张重新排版。\n\n" + match.characters)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("仅补缺字", (dialog, which) -> supplementPreview(base, match)).show();
+    }
+
+    private void supplementPreview(NoteLayout.Result base, FontCoverage.Match match) {
+        if (importing || !showingNote || notePreview != base) return;
+        importing = true;
+        loadingLabel = "正在补当前预览的缺字";
+        updateUi();
+        files.execute(() -> {
+            try (InputStream font = getAssets().open(FontCoverage.fontAsset(match.fontIndex))) {
+                GFont.Metrics metrics = readFontCoverage().metrics(match.fontIndex);
+                NoteLayout.Result result = base.supplement(GFont.read(font, NoteLayout.characters(match.characters), metrics));
+                post(() -> {
+                    importing = false;
+                    if (!showingNote || notePreview != base) {
+                        updateUi();
+                        return;
+                    }
+                    notePreview = result;
+                    if (result == base) status = "所选字库未补上这些字符";
+                    else if (result.missing.isEmpty()) status = "当前预览的缺字已补齐";
+                    else status = "已应用补字 · 仍缺 " + characterCount(result.missing) + " 个字符";
+                    selectPage(Math.min(notePage, result.pages.size() - 1));
+                });
+            } catch (IOException e) {
+                post(() -> {
+                    importing = false;
+                    status = "补字失败 · " + message(e);
+                    updateUi();
+                });
+            }
+        });
+    }
+
+    private static int characterCount(String text) { return text.codePointCount(0, text.length()); }
+
+    private static String abbreviated(String text, int limit) {
+        return characterCount(text) <= limit ? text : text.substring(0, text.offsetByCodePoints(0, limit)) + "…";
+    }
+
     private void selectPage(int index) {
-        if (index < 0 || index >= notePages.size()) return;
+        if (notePreview == null || index < 0 || index >= notePreview.pages.size()) return;
         showingNote = true;
         notePage = index;
-        writing = notePages.get(notePage);
+        writing = notePreview.pages.get(notePage);
         fileLabel = notePreviewLabel;
         resetIdleStats();
         updateUi();
@@ -695,9 +797,7 @@ public final class MainActivity extends Activity {
 
     private void clearJob() {
         showingNote = false;
-        notePages = Collections.emptyList();
-        noteSettings = null;
-        noteMissing = "";
+        notePreview = null;
         writing = null;
         fileLabel = "还没有打开写字任务";
         resetIdleStats();
@@ -714,7 +814,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openZoomPreview() {
-        if (writing == null && (!showingNote || noteSettings == null)) return;
+        if (writing == null && !showingNote) return;
         Dialog zoomDialog = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
         LinearLayout panel = column();
         panel.setPadding(dp(16), dp(8), dp(16), dp(12));
@@ -728,7 +828,7 @@ public final class MainActivity extends Activity {
         panel.addView(header);
 
         SheetPreview sheet = new SheetPreview(true);
-        sheet.setPage(writing, showingNote ? noteSettings : null);
+        sheet.setPage(writing, showingNote ? notePreview.paper : null);
         LinearLayout.LayoutParams sheetParams = new LinearLayout.LayoutParams(-1, 0, 1);
         sheetParams.topMargin = dp(8);
         panel.addView(sheet, sheetParams);
@@ -989,7 +1089,7 @@ public final class MainActivity extends Activity {
         String instruction = showingNote && draftRevision != previewRevision
                 ? "这次会书写当前预览。要写刚改的内容，请先点「更新预览」。"
                 : "请将抬起的笔尖对准纸面左上角。写完会抬笔返回本次起点。";
-        if (showingNote && !noteMissing.isEmpty()) instruction += "\n本篇缺字的位置会留空。";
+        if (showingNote && !notePreview.missing.isEmpty()) instruction += "\n本篇缺字的位置会留空。";
         new AlertDialog.Builder(this).setTitle("开始书写？")
                 .setMessage(description + "\n\n" + instruction)
                 .setNegativeButton("取消", null)
@@ -1198,7 +1298,7 @@ public final class MainActivity extends Activity {
         recoveryButton.setEnabled(showRecovery && !busy && !plotting);
         importButton.setEnabled(!importing);
         clearButton.setEnabled(!importing && (writing != null || showingNote));
-        boolean canPreview = writing != null || (showingNote && noteSettings != null);
+        boolean canPreview = writing != null || showingNote;
         previewButton.setEnabled(canPreview);
         zoomButton.setEnabled(canPreview);
         arrangeButton.setEnabled(!importing && !fonts.isEmpty());
@@ -1206,11 +1306,11 @@ public final class MainActivity extends Activity {
         fontButton.setText(fontLabel());
         templateButton.setText("模板 · " + templateName);
         deleteTemplateButton.setEnabled(!"默认".equals(templateName));
-        boolean paged = showingNote && !notePages.isEmpty();
+        boolean paged = showingNote && notePreview != null;
         pagination.setVisibility(paged ? View.VISIBLE : View.GONE);
-        pageNumber.setText(paged ? (notePage + 1) + " / " + notePages.size() : "");
+        pageNumber.setText(paged ? (notePage + 1) + " / " + notePreview.pages.size() : "");
         previousPage.setEnabled(paged && notePage > 0);
-        nextPage.setEnabled(paged && notePage + 1 < notePages.size());
+        nextPage.setEnabled(paged && notePage + 1 < notePreview.pages.size());
         boolean canWrite = link != null && controllerReady && writing != null && !busy && !plotting;
         startButton.setEnabled(canWrite);
         stopButton.setEnabled(plotting && !stopping);
@@ -1221,21 +1321,20 @@ public final class MainActivity extends Activity {
         updateRunStats();
         if (paged) {
             dimensions.setText(String.format(Locale.CHINA, "纸张 %.1f × %.1f mm · 行高 %.2f mm · %d 笔",
-                    noteSettings.width, noteSettings.height, noteSettings.rowHeight,
+                    notePreview.paper.width, notePreview.paper.height, notePreview.paper.rowHeight,
                     writing == null ? 0 : writing.strokes.size()));
         } else dimensions.setText(writing == null ? "编辑笔记或打开已排好的 G-code" :
                 String.format(Locale.CHINA, "起点至最远处 %.1f × %.1f mm · %d 笔 · 虚线为抬笔移动",
                         writing.width, writing.height, writing.strokes.size()));
         draftNotice.setVisibility(draftRevision != previewRevision && (showingNote || writing == null)
                 ? View.VISIBLE : View.GONE);
-        if (paged && !noteMissing.isEmpty()) {
-            int count = noteMissing.codePointCount(0, noteMissing.length());
-            String previewText = count > 16 ? noteMissing.substring(0, noteMissing.offsetByCodePoints(0, 16)) +
-                    "… 共 " + count + " 字，点此查看" : noteMissing;
-            missingNotice.setText("所选字库缺字，已留空：" + previewText);
+        if (paged && !notePreview.missing.isEmpty()) {
+            String missing = notePreview.missing;
+            missingNotice.setText("缺 " + characterCount(missing) + " 个字符 · 点此找补字库\n" + abbreviated(missing, 16));
+            missingNotice.setEnabled(!importing);
             missingNotice.setVisibility(View.VISIBLE);
         } else missingNotice.setVisibility(View.GONE);
-        preview.setPage(writing, showingNote ? noteSettings : null);
+        preview.setPage(writing, paged ? notePreview.paper : null);
     }
 
     private void post(Runnable action) {

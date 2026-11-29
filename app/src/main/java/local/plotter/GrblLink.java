@@ -57,7 +57,7 @@ final class GrblLink implements AutoCloseable {
             if (z != 0) return new Step(code, 0, 0, Math.max(-400, Math.min(400, z)));
             double distance = Math.hypot(x, y);
             if (distance <= 1000) return this;
-            return new Step(code, (int) (x * 1000 / distance), (int) (y * 1000 / distance), 0);
+            return new Step(code, (int) (x * 1000d / distance), (int) (y * 1000d / distance), 0);
         }
 
         String gcode() {

@@ -20,10 +20,22 @@ final class NoteLayout {
     static final class Result {
         final List<WritingJob> pages;
         final String missing;
+        final Settings paper;
+        private final GlyphMix glyphs;
+        private final Paragraphs paragraphs;
 
-        Result(List<WritingJob> pages, String missing) {
+        private Result(List<WritingJob> pages, String missing, Settings paper, GlyphMix glyphs,
+                       Paragraphs paragraphs) {
             this.pages = pages;
             this.missing = missing;
+            this.paper = paper;
+            this.glyphs = glyphs;
+            this.paragraphs = paragraphs;
+        }
+
+        Result supplement(Map<Integer, GFont.Glyph> font) throws IOException {
+            GlyphMix filled = glyphs.fillMissing(font);
+            return filled == glyphs ? this : arrange(filled, paper, paragraphs);
         }
     }
 
@@ -49,17 +61,42 @@ final class NoteLayout {
     static final class GlyphMix {
         final int[] content;
         final GFont.Glyph[] chosen;
-        private final Map<Integer, List<Integer>> positions = new HashMap<>();
-        private final Map<Integer, Integer> seen = new HashMap<>();
+        private final Map<Integer, List<Integer>> positions;
+        private final Map<Integer, Integer> seen;
 
         GlyphMix(String text) throws IOException {
             NoteLayout.characters(text);
             content = text.replace("\r\n", "\n").replace('\r', '\n').codePoints().toArray();
             chosen = new GFont.Glyph[content.length];
+            positions = new HashMap<>();
+            seen = new HashMap<>();
             for (int i = 0; i < content.length; i++) {
                 int c = content[i];
                 if (!space(c) && c != '\n') positions.computeIfAbsent(c, key -> new ArrayList<>()).add(i);
             }
+        }
+
+        private GlyphMix(GlyphMix source, GFont.Glyph[] filled) {
+            content = source.content;
+            chosen = filled;
+            positions = source.positions;
+            seen = new HashMap<>(source.seen);
+        }
+
+        GlyphMix fillMissing(Map<Integer, GFont.Glyph> font) {
+            GFont.Glyph[] filled = chosen.clone();
+            boolean changed = false;
+            for (Map.Entry<Integer, GFont.Glyph> item : font.entrySet()) {
+                List<Integer> slots = positions.get(item.getKey());
+                if (slots == null || item.getValue() == null) continue;
+                for (int slot : slots) {
+                    if (filled[slot] == null) {
+                        filled[slot] = item.getValue();
+                        changed = true;
+                    }
+                }
+            }
+            return changed ? new GlyphMix(this, filled) : this;
         }
 
         Set<Integer> characters() {
@@ -85,10 +122,12 @@ final class NoteLayout {
         Settings(double width, double height, double left, double right, double top, double bottom,
                  int rows, double gap, double size) {
             if (!finiteNonnegative(width, height, left, right, top, bottom, gap, size) ||
-                    width <= 0 || height <= 0 || width > PlotJob.MACHINE_TRAVEL || height > PlotJob.MACHINE_TRAVEL ||
+                    width <= 0 || height <= 0 ||
                     left + right >= width || top + bottom >= height || rows < 1 || rows > 200 ||
                     gap > width - left - right || size < 1 || size > 300)
-                throw new IllegalArgumentException("页面须在 200 × 200 mm 内，边距须留出书写区，行数 1–200，字号 1–300%");
+                throw new IllegalArgumentException("纸张宽高须大于 0，边距须留出书写区，行数 1–200，字号 1–300%");
+            if (width > WritingJob.MAX_COORDINATE_MM || height > WritingJob.MAX_COORDINATE_MM)
+                throw new IllegalArgumentException("纸张尺寸超出书写坐标可表示的范围");
             this.width = width;
             this.height = height;
             this.left = left;
@@ -205,7 +244,7 @@ final class NoteLayout {
             pages.add(WritingJob.fromStrokes(strokes));
         StringBuilder letters = new StringBuilder();
         for (int codepoint : missing) letters.appendCodePoint(codepoint);
-        return new Result(pages, letters.toString());
+        return new Result(pages, letters.toString(), page, mix, format);
     }
 
     private static void alignFirstLine(List<List<PlotJob.Point>> strokes, Settings page, FirstLine alignment,

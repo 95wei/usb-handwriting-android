@@ -65,7 +65,8 @@ New-Item -ItemType Directory -Path $checks -Force | Out-Null
 $testSources = Get-ChildItem -LiteralPath "$PSScriptRoot\test" -Filter '*.java' -Recurse |
     Select-Object -ExpandProperty FullName
 Run-Tool "$jdk\bin\javac.exe" (@('--release','8','-encoding','UTF-8','-classpath',"$out;$sdk;$usbJar",
-    '-d',$checks) + $testSources)
+    '-d',$checks,"$PSScriptRoot\tools\BuildFontCoverage.java") + $testSources)
+Run-Tool "$jdk\bin\java.exe" @('-classpath',"$checks;$out",'local.plotter.BuildFontCoverage',$assets)
 Run-Tool "$jdk\bin\java.exe" @('-classpath',"$checks;$out",'local.plotter.PlotChecks')
 Run-Tool "$jdk\bin\java.exe" @('-classpath',"$checks;$out;$sdk;$usbJar",'local.plotter.SerialChecks',
     "$PSScriptRoot\assets\writing-sample.gcode")

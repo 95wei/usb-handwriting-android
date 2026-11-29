@@ -12,6 +12,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class WritingJob {
+    // The serial writer stores coordinates as signed integers in thousandths of a millimetre.
+    static final double MAX_COORDINATE_MM = Integer.MAX_VALUE / 1000d;
     private static final String NUMBER = "(-?\\d{1,3}(?:\\.\\d{1,3})?)";
     private static final Pattern XY = Pattern.compile("G([01])X" + NUMBER + "Y" + NUMBER + "F4000");
     private static final String UP = "G1G90Z0.0F10000";

@@ -66,6 +66,22 @@ final class SerialChecks {
         if (!log.snapshot().contains("控制板没有回复 ?")) throw new AssertionError("Handshake timeout was lost");
         System.out.println("Simulated reconnect, XY-only dry run, pen calibration, two-stroke cycle, stalled move and stop passed.");
         checkWriting(Files.readAllBytes(Paths.get(args[0])));
+        checkLargeWritingPage();
+    }
+
+    private static void checkLargeWritingPage() throws IOException {
+        Controller machine = new Controller();
+        machine.reportScale = 1;
+        GrblLink link = new GrblLink(machine.port(), null, new DiagnosticLog());
+        link.open();
+        WritingJob job = WritingJob.fromStrokes(Arrays.asList(Arrays.asList(
+                new PlotJob.Point(220, 260), new PlotJob.Point(235, 270))));
+        link.write(job, false, (done, total) -> {});
+        if (!at(machine, 0, 0, 0) || machine.program.size() < 3 || distanceOf(machine.program.get(0)) > 1 ||
+                Math.abs(axis(machine.program.get(0), 'X') + axis(machine.program.get(1), 'X') - 220) > 0.001 ||
+                Math.abs(axis(machine.program.get(0), 'Y') + axis(machine.program.get(1), 'Y') + 260) > 0.001)
+            throw new AssertionError("Large paper position failed to reach the serial writer");
+        System.out.println("Relative path beyond 200 mm on both axes passed.");
     }
 
     private static void checkWriting(byte[] source) throws Exception {
